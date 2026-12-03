@@ -275,10 +275,18 @@ $(where).textContent=(error?.message||String(error));
 }
 
 window.showPage=page=>{
+const target=$(page);
+if(!target||!target.classList.contains("page"))return;
+if(page==="owner"&&(!isOwner||auth.currentUser?.uid!==OWNER_UID)){
 document.querySelectorAll(".page").forEach(p=>p.classList.add("hidden"));
-$(page).classList.remove("hidden");
+$("home").classList.remove("hidden");
+msg("Owner access नहीं है।");
+return;
+}
+document.querySelectorAll(".page").forEach(p=>p.classList.add("hidden"));
+target.classList.remove("hidden");
 msg("");
-if(page==="owner"&&isOwner)loadOwnerData();
+if(page==="owner")loadOwnerData();
 if(page==="notifications")loadNotifications();
 };
 
@@ -294,18 +302,34 @@ $("loginBtn").disabled=false;
 }
 });
 
+let authChangeToken=0;
+
 onAuthStateChanged(auth,async user=>{
+const token=++authChangeToken;
+
+// हर account change पर पुराना page तुरंत बंद करके Home दिखाएँ।
+document.querySelectorAll(".page").forEach(p=>p.classList.add("hidden"));
+$("home").classList.remove("hidden");
+
+// पुराने Owner data को DOM में भी साफ करें।
+["adminSubmissions","adminPendingPayments","adminCampaigns","adminAuditLog"].forEach(id=>{
+const el=$(id);if(el)el.innerHTML="";
+});
+["adminTaskCount","pendingCount","availableCodeCount","pendingPaymentCount"].forEach(id=>{
+const el=$(id);if(el)el.textContent="0";
+});
+
 if(!user){
 currentUser=null;
 isOwner=false;
+$("ownerNav").classList.add("hidden");
 $("loginBox").classList.remove("hidden");
 $("app").classList.add("hidden");
 return;
 }
 
 currentUser=user;
-
-isOwner=!!user && user.uid===OWNER_UID;
+isOwner=user.uid===OWNER_UID;
 
 $("loginBox").classList.add("hidden");
 $("app").classList.remove("hidden");
@@ -319,6 +343,7 @@ $("profileName").value=user.displayName||"";
 try{
 const uref=doc(db,"users",user.uid);
 const us=await getDoc(uref);
+if(token!==authChangeToken||auth.currentUser?.uid!==user.uid)return;
 
 if(!us.exists()){
 await setDoc(uref,{
@@ -328,13 +353,17 @@ email:user.email||"",
 createdAt:serverTimestamp()
 });
 }
+if(token!==authChangeToken||auth.currentUser?.uid!==user.uid)return;
 
 await loadAllData();
+if(token!==authChangeToken||auth.currentUser?.uid!==user.uid)return;
 
-if(isOwner)await loadOwnerData();
+if(isOwner&&user.uid===OWNER_UID)await loadOwnerData();
 
 }catch(e){
+if(token===authChangeToken&&auth.currentUser?.uid===user.uid){
 msg("डेटा लोड करने में समस्या: "+e.message);
+}
 }
 });
 
@@ -640,7 +669,8 @@ msg("Code stock error: "+e.message);
 };
 
 async function loadOwnerData(){
-if(!isOwner)return;
+const ownerUid=currentUser?.uid;
+if(!isOwner||ownerUid!==OWNER_UID||auth.currentUser?.uid!==OWNER_UID)return;
 
 try{
 const [ts,ss,cs,prs,logs]=await Promise.all([
@@ -656,6 +686,10 @@ const tasks=ts.docs.map(d=>({id:d.id,...d.data()}));
 const stocks=cs.docs.map(d=>({id:d.id,...d.data()}));
 const rewards=prs.docs.map(d=>({id:d.id,...d.data()}));
 const auditLogs=logs.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(b.createdAt?.seconds||0)-(a.createdAt?.seconds||0));
+
+// अगर इस बीच account बदल गया हो तो पुराने Owner results render न करें।
+if(!isOwner||currentUser?.uid!==ownerUid||auth.currentUser?.uid!==ownerUid)return;
+
 const pending=rewards.filter(r=>r.status==="Pending");
 const paid=rewards.filter(r=>r.status==="Paid");
 const pendingTotal=pending.reduce((n,r)=>n+Number(r.grossPayout||0),0);
